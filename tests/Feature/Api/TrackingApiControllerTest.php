@@ -99,6 +99,79 @@ class TrackingApiControllerTest extends TestCase
             ->assertJsonValidationErrors(['tracking_numbers.0.tracking_number']);
     }
 
+    public function test_accepts_single_record_via_query_string(): void
+    {
+        Queue::fake();
+
+        $user = User::factory()->create(['api_token' => Str::uuid()->toString()]);
+
+        $response = $this->postJson(
+            "/api/v1/tracking/{$user->api_token}?".http_build_query([
+                'tracking_number' => '1Z94A6A20193670908',
+                'reference_id' => 'ORDER-12345',
+                'reference_name' => 'Acme Store',
+                'recipient_name' => 'Jane Doe',
+                'recipient_email' => 'jane@example.com',
+            ])
+        );
+
+        $response->assertOk()
+            ->assertJson([
+                'message' => 'Accepted 1 tracking number for processing.',
+                'accepted' => 1,
+            ]);
+
+        Queue::assertPushed(DelegateTrackersJob::class, function ($job) {
+            $records = (function () {
+                return $this->records;
+            })->call($job);
+
+            return count($records) === 1
+                && $records[0]['tracking_number'] === '1Z94A6A20193670908'
+                && $records[0]['reference_id'] === 'ORDER-12345'
+                && $records[0]['carrier'] === 'UPS';
+        });
+    }
+
+    public function test_single_record_works_with_only_tracking_number(): void
+    {
+        Queue::fake();
+
+        $user = User::factory()->create(['api_token' => Str::uuid()->toString()]);
+
+        $response = $this->postJson(
+            "/api/v1/tracking/{$user->api_token}?tracking_number=1Z94A6A20193670908"
+        );
+
+        $response->assertOk()->assertJson(['accepted' => 1]);
+        Queue::assertPushed(DelegateTrackersJob::class);
+    }
+
+    public function test_single_record_validates_email(): void
+    {
+        $user = User::factory()->create(['api_token' => Str::uuid()->toString()]);
+
+        $response = $this->postJson(
+            "/api/v1/tracking/{$user->api_token}?".http_build_query([
+                'tracking_number' => '1Z94A6A20193670908',
+                'recipient_email' => 'not-an-email',
+            ])
+        );
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['recipient_email']);
+    }
+
+    public function test_request_without_tracking_number_or_array_is_rejected(): void
+    {
+        $user = User::factory()->create(['api_token' => Str::uuid()->toString()]);
+
+        $response = $this->postJson("/api/v1/tracking/{$user->api_token}");
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['tracking_numbers']);
+    }
+
     public function test_validates_max_1500_tracking_numbers(): void
     {
         $user = User::factory()->create(['api_token' => Str::uuid()->toString()]);
